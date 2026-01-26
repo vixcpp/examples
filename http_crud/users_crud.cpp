@@ -1,152 +1,76 @@
 /**
- * @file users_crud.cpp
- * @brief Example — Basic CRUD operations with Vix ORM.
  *
- * This example demonstrates how to use the Vix ORM core classes
- * (`ConnectionPool`, `BaseRepository`, and `Mapper<T>`) to perform
- * a simple `INSERT` on a `users` table.
+ *  @file users_crud.hpp
+ *  @author Gaspard Kirira
  *
- * ───────────────────────────────────────────────────────────────────────────
- *  Requirements
- * ───────────────────────────────────────────────────────────────────────────
- *  - MySQL server accessible on localhost or custom TCP host.
- *  - A table `users` with columns:
+ *  Copyright 2025, Gaspard Kirira.  All rights reserved.
+ *  https://github.com/vixcpp/vix
+ *  Use of this source code is governed by a MIT license
+ *  that can be found in the License file.
  *
- *    ```sql
- *    CREATE TABLE users (
- *      id BIGINT AUTO_INCREMENT PRIMARY KEY,
- *      name VARCHAR(255) NOT NULL,
- *      email VARCHAR(255) NOT NULL,
- *      age INT NOT NULL
- *    );
- *    ```
- *
- *  - Compiled with:
- *    ```bash
- *    cmake -S .. -B build -DVIX_ORM_BUILD_EXAMPLES=ON -DVIX_ORM_USE_MYSQL=ON
- *    cmake --build build -j
- *    ./build/vix_orm_users tcp://127.0.0.1:3306 root password vixdb
- *    ```
- *
- * ───────────────────────────────────────────────────────────────────────────
- *  Example flow
- * ───────────────────────────────────────────────────────────────────────────
- *  1. Define a C++ struct `User` representing the table.
- *  2. Provide a `Mapper<User>` specialization describing how to
- *     convert a `User` to SQL insert/update parameters.
- *  3. Use a `ConnectionPool` to manage MySQL connections.
- *  4. Create a `BaseRepository<User>` and call `create()`.
- *
- * ───────────────────────────────────────────────────────────────────────────
- *  Output example
- * ───────────────────────────────────────────────────────────────────────────
- *  ```
- *  [OK] Insert user → id=42
- *  ```
+ *  Vix.cpp
  */
 
 #include <vix/orm/orm.hpp>
+
 #include <iostream>
 #include <string>
+#include <vector>
 
-// ============================================================================
-// Entity definition
-// ----------------------------------------------------------------------------
-// Represents a single row in the `users` table.
-// ============================================================================
-struct User
-{
-    std::int64_t id{};
-    std::string name;
-    std::string email;
-    int age{};
-};
+using namespace vix::orm;
 
-// ============================================================================
-// Mapper specialization for User
-// ----------------------------------------------------------------------------
-// Defines how to convert between `User` objects and SQL parameters.
-// Note: reading (fromRow) is omitted here since ResultSet adapter is pending.
-// ============================================================================
-namespace vix::orm
-{
-    template <>
-    struct Mapper<User>
-    {
-        static User fromRow(const ResultRow &)
-        {
-            // Not implemented yet (ResultSet adapter pending)
-            return {};
-        }
-
-        static std::vector<std::pair<std::string, std::any>> toInsertParams(const User &u)
-        {
-            return {
-                {"name", u.name},
-                {"email", u.email},
-                {"age", u.age}};
-        }
-
-        static std::vector<std::pair<std::string, std::any>> toUpdateParams(const User &u)
-        {
-            return {
-                {"name", u.name},
-                {"email", u.email},
-                {"age", u.age}};
-        }
-    };
-} // namespace Vix::orm
-
-// ============================================================================
-// Entry point
-// ----------------------------------------------------------------------------
-// Demonstrates connecting, creating a repository, and inserting a record.
-// ============================================================================
 int main(int argc, char **argv)
 {
-    using namespace Vix::orm;
+  const std::string host = (argc > 1 ? argv[1] : "tcp://127.0.0.1:3306");
+  const std::string user = (argc > 2 ? argv[2] : "root");
+  const std::string pass = (argc > 3 ? argv[3] : "");
+  const std::string db = (argc > 4 ? argv[4] : "vixdb");
 
-    // ------------------------------------------------------------------------
-    // 1. Retrieve DB credentials (defaults or CLI arguments)
-    // ------------------------------------------------------------------------
-    std::string host = (argc > 1 ? argv[1] : "tcp://127.0.0.1:3306");
-    std::string user = (argc > 2 ? argv[2] : "root");
-    std::string pass = (argc > 3 ? argv[3] : "");
-    std::string db = (argc > 4 ? argv[4] : "vixdb");
+  try
+  {
+    auto factory = make_mysql_factory(host, user, pass, db);
 
-    try
+    PoolConfig cfg;
+    cfg.min = 1;
+    cfg.max = 8;
+
+    ConnectionPool pool{factory, cfg};
+    pool.warmup();
+
+    Transaction tx(pool);
+    auto &c = tx.conn();
+
+    auto st = c.prepare("INSERT INTO users(name,email,age) VALUES(?,?,?)");
+
+    struct Row
     {
-        // --------------------------------------------------------------------
-        // 2. Initialize a connection pool
-        // --------------------------------------------------------------------
-        ConnectionPool pool{host, user, pass, db};
+      const char *name;
+      const char *email;
+      int age;
+    };
 
-        // --------------------------------------------------------------------
-        // 3. Create repository for `users`
-        // --------------------------------------------------------------------
-        BaseRepository<User> users{pool, "users"};
+    const std::vector<Row> rows = {
+        {"Gaspard", "gaspardkirira@outlook.com", 23},
+        {"Mina", "mina@example.com", 31},
+        {"Omar", "omar@example.com", 35},
+    };
 
-        // --------------------------------------------------------------------
-        // 4. Insert a user (CREATE)
-        // --------------------------------------------------------------------
-        std::uint64_t id = users.create(User{
-            0,
-            "Gaspard",
-            "gaspardkirira@outlook.com",
-            28});
-
-        // --------------------------------------------------------------------
-        // 5. Display success result
-        // --------------------------------------------------------------------
-        std::cout << "[OK] Insert user → id=" << id << "\n";
-        return 0;
-    }
-    catch (const std::exception &e)
+    std::uint64_t total = 0;
+    for (const auto &r : rows)
     {
-        // --------------------------------------------------------------------
-        // 6. Error handling (DB connection or execution failure)
-        // --------------------------------------------------------------------
-        std::cerr << "[ERR] " << e.what() << "\n";
-        return 1;
+      st->bind(1, r.name);
+      st->bind(2, r.email);
+      st->bind(3, r.age);
+      total += st->exec();
     }
+
+    tx.commit();
+    std::cout << "[OK] inserted rows = " << total << "\n";
+    return 0;
+  }
+  catch (const std::exception &e)
+  {
+    std::cerr << "[ERR] " << e.what() << "\n";
+    return 1;
+  }
 }
